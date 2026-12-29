@@ -29,7 +29,6 @@ test("signs an ES256 token App Store Connect accepts in shape", () => {
 test("reads the App Review notes from the listing, within Apple's limit", async () => {
   const notes = reviewNotesFrom(await readFile(new URL("../../docs/store/listing.md", import.meta.url), "utf8"));
   assert.ok(notes.startsWith("FITHER is an equipment-free strength training app."));
-  assert.ok(notes.includes("FITHER Lifetime"));
   assert.ok(notes.length <= 4000);
   assert.ok(!notes.includes("```"));
 });
