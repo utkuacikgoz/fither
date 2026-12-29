@@ -1,0 +1,220 @@
+name: iOS ship
+
+# `pnpm ship` on GitHub's Mac runners, so a TestFlight build needs no Mac.
+# Run by hand from the Actions tab or the API, on main.
+#
+#   upload = true   bump the build number past both app.json and the
+#                   highest build Apple has, archive, upload, then commit
+#                   "Build N" to main (only on main)
+#   upload = false  archive and export without uploading: proves signing
+#                   and the bundle, spends no build number, commits nothing
+#
+# Secrets (Settings > Secrets and variables > Actions):
+#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8   an Admin App Store Connect API
+#                   key; Admin lets Xcode sign in the cloud, so no
+#                   certificate leaves the owner's Mac
+#   APP_ENV_PRODUCTION   the whole of app/.env.production
+#   APP_ENV              the whole of app/.env (optional)
+#   SENTRY_AUTH_TOKEN    source maps (optional; without it the build
+#                        ships unsymbolicated, as pnpm ship does)
+#
+# Signing: the archive is signed with a development certificate Xcode
+# creates for this runner; the step at the end revokes it, so runs do
+# not pile certificates up on the team. The export signs for the App
+# Store with Apple's cloud-managed distribution certificate.
+#
+# The repo is public, so run logs are too: Xcode's logs stay on the
+# runner and only filtered error lines are printed (secrets are masked).
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload to App Store Connect (main only)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-ship
+  cancel-in-progress: false
+
+env:
+  TEAM_ID: 9D78WTZAD8
+  BUILD_DIR: ${{ github.workspace }}/../fither-build
+
+jobs:
+  ship:
+    name: Archive and ${{ inputs.upload && 'upload' || 'export only' }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Upload only from main
+        if: inputs.upload && github.ref != 'refs/heads/main'
+        run: |
+          echo "An upload spends a build number and commits it to main; run it on main, or set upload = false here."
+          exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Newest release Xcode
+        run: |
+          xcode="$(ls -d /Applications/Xcode_*.app | grep -v -i -E 'beta|release_candidate|_rc' | sort -V | tail -1)"
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Production keys and API key from secrets
+        env:
+          APP_ENV_PRODUCTION: ${{ secrets.APP_ENV_PRODUCTION }}
+          APP_ENV: ${{ secrets.APP_ENV }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p "$BUILD_DIR"
+          printf '%s\n' "$APP_ENV_PRODUCTION" > app/.env.production
+          if [ -n "$APP_ENV" ]; then printf '%s\n' "$APP_ENV" > app/.env; fi
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          chmod 600 app/.env.production "$RUNNER_TEMP/AuthKey.p8"
+
+      - name: Production check
+        run: pnpm production:check
+
+      - name: A keychain for this run
+        run: |
+          security create-keychain -p "" ship.keychain
+          security set-keychain-settings -lut 21600 ship.keychain
+          security unlock-keychain -p "" ship.keychain
+          security list-keychains -d user -s ship.keychain $(security list-keychains -d user | tr -d '"')
+          security default-keychain -s ship.keychain
+
+      - name: Build number
+        id: number
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          version="$(node -p 'require("./app/app.json").expo.version')"
+          local="$(node -p 'require("./app/app.json").expo.ios.buildNumber')"
+          apple="$(node scripts/asc.mjs latest-build "$version")"
+          next=$(( (local > apple ? local : apple) + 1 ))
+          node -e '
+            const fs = require("fs"); const p = "app/app.json";
+            const a = JSON.parse(fs.readFileSync(p, "utf8"));
+            a.expo.ios.buildNumber = process.argv[1];
+            fs.writeFileSync(p, JSON.stringify(a, null, 2) + "\n");
+          ' "$next"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "next=$next" >> "$GITHUB_OUTPUT"
+          echo "Building $version ($next); app.json had $local, Apple has $apple"
+
+      - name: Development certificates before the archive
+        id: certs
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        # A leading comma: the output is never empty, even on a team with none yet.
+        run: echo "before=,$(node scripts/asc.mjs dev-certs)" >> "$GITHUB_OUTPUT"
+
+      - name: Prebuild
+        working-directory: app
+        run: npx expo prebuild --platform ios --clean
+
+      - name: Archive
+        working-directory: app/ios
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: |
+          set -o pipefail
+          if [ -z "$SENTRY_AUTH_TOKEN" ]; then export SENTRY_ALLOW_FAILURE=true; fi
+          xcodebuild -workspace FITHER.xcworkspace -scheme FITHER -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$BUILD_DIR/FITHER.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic archive \
+            > "$BUILD_DIR/archive.log" 2>&1 || { grep -E "error:|BUILD FAILED|ARCHIVE FAILED" "$BUILD_DIR/archive.log" | head -30; tail -60 "$BUILD_DIR/archive.log"; exit 1; }
+          test -d "$BUILD_DIR/FITHER.xcarchive"
+          echo "archived"
+
+      # The same check as pnpm ship: the store key that actually got baked in.
+      - name: RevenueCat store key in the bundle
+        run: |
+          bundle="$BUILD_DIR/FITHER.xcarchive/Products/Applications/FITHER.app/main.jsbundle"
+          test -f "$bundle" || { echo "no bundle in the archive"; exit 1; }
+          if grep -q "appl_" "$bundle"; then echo "store key OK (appl_ in the bundle)"
+          elif grep -q "test_" "$bundle"; then echo "STOP: a RevenueCat test_ key is in the bundle"; exit 1
+          else echo "STOP: no RevenueCat key in the bundle"; exit 1; fi
+
+      - name: ${{ inputs.upload && 'Upload' || 'Export' }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          DESTINATION: ${{ inputs.upload && 'upload' || 'export' }}
+        run: |
+          cat > "$BUILD_DIR/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>method</key><string>app-store-connect</string>
+          <key>destination</key><string>$DESTINATION</string>
+          <key>teamID</key><string>$TEAM_ID</string>
+          <key>signingStyle</key><string>automatic</string>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$BUILD_DIR/FITHER.xcarchive" \
+            -exportOptionsPlist "$BUILD_DIR/ExportOptions.plist" -exportPath "$BUILD_DIR/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            > "$BUILD_DIR/export.log" 2>&1 || true
+          # The verdict is read from the log, never from the exit code (pnpm ship, 2026-09-14).
+          if grep -q "EXPORT SUCCEEDED" "$BUILD_DIR/export.log"; then
+            echo "${DESTINATION} OK: ${{ steps.number.outputs.version }} (${{ steps.number.outputs.next }})"
+          else
+            grep -i -E "error|errSec|failed" "$BUILD_DIR/export.log" | head -30
+            d="$(grep -o '/[^ "]*\.xcdistributionlogs' "$BUILD_DIR/export.log" | head -1)"
+            if [ -n "$d" ]; then grep -h -i -E "errSec|error:|failed" "$d"/*.log | tail -30; fi
+            exit 1
+          fi
+
+      - name: Commit "Build N" to main
+        if: inputs.upload
+        run: |
+          git config user.name "utkuacikgoz"
+          git config user.email "55285576+utkuacikgoz@users.noreply.github.com"
+          git add app/app.json
+          git commit -q -m "Build ${{ steps.number.outputs.next }}"
+          git pull -q --rebase origin main
+          git push -q origin HEAD:main
+          echo "committed Build ${{ steps.number.outputs.next }}"
+
+      - name: Revoke this run's development certificates
+        if: always() && steps.certs.outputs.before != ''
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          BEFORE: ${{ steps.certs.outputs.before }}
+        run: node scripts/asc.mjs revoke-dev-certs "$BEFORE"
+
+      - name: Remove the keychain and keys
+        if: always()
+        run: |
+          security delete-keychain ship.keychain 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/AuthKey.p8" app/.env.production app/.env
