@@ -105,6 +105,49 @@ signing); read the archived `main.jsbundle` for the store key;
 the log; commit `Build N` with `--no-verify` (one line, code already
 gated in CI at that commit), rebase, push.
 
+## Shipping from GitHub: no Mac needed
+
+Two workflows do what `pnpm ship` and the App Store Connect website do,
+on GitHub's runners, with the team API key. Both are run by hand from
+the Actions tab (or the API) and write what happened to the run summary.
+
+| Workflow | Does |
+|---|---|
+| **iOS ship** (`ios-ship.yml`, macOS) | `pnpm ship` in the cloud: production check, build number past both `app.json` and the highest build Apple has, prebuild, archive, store-key check, upload, commit `Build N` to main. `upload = false` archives and exports only, to prove signing without spending a number. |
+| **App Store** (`app-store.yml`, Linux) | `status` (version, builds, every product's state, submissions), `select-build`, `notes` (App Review notes from `docs/store/listing.md` §8), `submit` (needs confirm = `submit`). The work is `scripts/asc.mjs`, which also runs on the Mac with the same three variables. |
+
+### One-time setup
+
+1. **An Admin API key.** App Store Connect → Users and Access →
+   Integrations → App Store Connect API → Team Keys → generate, role
+   **Admin**, download the `.p8` (Apple offers it once). Admin is what
+   lets Xcode sign in the cloud: the archive is signed with a
+   development certificate the run creates and revokes at the end, the
+   export with Apple's cloud-managed distribution certificate, so no
+   certificate is ever exported from the Mac.
+2. **Repository secrets**, GitHub → the repo → Settings → Secrets and
+   variables → Actions → New repository secret:
+
+   | Name | Value |
+   |---|---|
+   | `ASC_KEY_ID` | the key's ID |
+   | `ASC_ISSUER_ID` | the Issuer ID above the key list |
+   | `ASC_KEY_P8` | the whole `.p8` file, BEGIN and END lines included |
+   | `APP_ENV_PRODUCTION` | the whole of `app/.env.production` |
+   | `APP_ENV` | the whole of `app/.env` (optional) |
+   | `SENTRY_AUTH_TOKEN` | optional, as in `.ship.env` |
+
+The repository is public, so its run logs are too. Secrets are masked
+in them, Xcode's own logs never leave the runner, and only filtered
+error lines are printed.
+
+### What the API cannot do
+
+Apple keeps these in the website: submitting an app's **first**
+subscriptions and in-app purchases (they are ticked on the version page,
+once), replying in the review thread, agreements, banking and tax, and
+the App Privacy answers.
+
 ## One-time account setup
 
 These actions require the owner's Expo and Apple accounts and cannot be

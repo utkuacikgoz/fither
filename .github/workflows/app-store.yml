@@ -1,0 +1,62 @@
+name: App Store
+
+# App Store Connect from GitHub, with the team API key in the repo's
+# Actions secrets (ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8). Run by hand
+# from the Actions tab or the API; scripts/asc.mjs does the work and
+# writes what it found to the run summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: What to do
+        type: choice
+        options: [status, select-build, notes, submit]
+        default: status
+      build:
+        description: Build number (select-build only)
+        required: false
+      confirm:
+        description: Type "submit" to submit for review (submit only)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-store
+  cancel-in-progress: false
+
+jobs:
+  asc:
+    name: ${{ inputs.command }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Refuse an unconfirmed submit
+        if: inputs.command == 'submit' && inputs.confirm != 'submit'
+        run: |
+          echo "submit needs confirm = submit"
+          exit 1
+
+      - name: App Store Connect ${{ inputs.command }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          COMMAND: ${{ inputs.command }}
+          BUILD: ${{ inputs.build }}
+        run: |
+          if [ "$COMMAND" = "select-build" ]; then
+            node scripts/asc.mjs select-build "$BUILD"
+          else
+            node scripts/asc.mjs "$COMMAND"
+          fi
+          # The state after the change, so every run ends with the full picture.
+          if [ "$COMMAND" != "status" ]; then node scripts/asc.mjs status; fi
