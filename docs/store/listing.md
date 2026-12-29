@@ -164,13 +164,15 @@ FITHER is an equipment-free strength training app. Everything runs on the device
 
 No account is required. First launch goes directly to equipment choice, then four daily questions and the session preview. Sign in with Apple is optional under Settings > Account and requests no name or email.
 
-There is one subscription, offered yearly or monthly, each with a 7-day introductory free trial through the App Store. The first session is never paywalled. After the first completed session, new sessions require the trial or an active subscription. The paywall shows price, renewal terms, Terms of Use, Privacy Policy and Restore purchase.
+There is one subscription, offered yearly or monthly. The yearly plan includes a 7-day introductory free trial through the App Store; the subscription screen shows a free trial only for a plan whose App Store product carries one. The first session is never paywalled. After the first completed session, new sessions require the trial or an active subscription. The paywall shows price, renewal terms, Terms of Use, Privacy Policy and Restore purchase.
 
 Sign out and "Erase everything on this phone" are under Settings > Account.
 
 Notifications are optional. The app asks once, after the first completed session; Settings can turn them off.
 
 In-App Purchases: open the Settings tab, tap Subscription, then Start my free week. The subscription screen shows FITHER Yearly (7 days free) and FITHER Monthly, Restore purchase, Terms of Use and Privacy Policy. The same screen also appears on its own after the first completed session; those steps, in case they are useful: on first launch choose Floor, choose 10 minutes, answer the two remaining questions, start the session, then tap Done on the first set and Finish here. After the finish screen and the weekly choice, the subscription screen appears with FITHER Yearly (7 days free) and FITHER Monthly, Restore purchase, Terms of Use and Privacy Policy. Tapping Not now returns to Today; the same screen is shown there whenever a new session is requested. Purchases are configured for the Apple sandbox.
+
+FITHER Lifetime is a one-time purchase. It is never on the subscription screen: it is offered once, on the third day of a free trial, to someone who has turned off the trial's auto-renew, on a screen that opens over Today. A sandbox trial ends within minutes, so the third day cannot be reached during review; the product's review screenshot shows that screen.
 
 The app does not track users. It collects analytics and crash reports under an anonymous identifier for its own use only, shares nothing with data brokers and serves no advertising, so it does not use App Tracking Transparency.
 
